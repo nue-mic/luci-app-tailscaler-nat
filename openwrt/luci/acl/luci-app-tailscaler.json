@@ -1,0 +1,11 @@
+{
+	"luci-app-tailscaler": {
+		"description": "Grant access to luci-app-tailscaler",
+		"read": {
+			"uci": [ "tailscaler" ]
+		},
+		"write": {
+			"uci": [ "tailscaler" ]
+		}
+	}
+}

@@ -1,0 +1,104 @@
+name: Release
+
+# 全自动发布:
+#   - push main         -> 自动 patch bump -> nfpm 打单个 all ipk -> 发 GitHub Release
+#   - workflow_dispatch -> 手动选 patch/minor/major
+#
+# 本包 Architecture=all (frpc 同款): 一个 ipk 装到任意 CPU/平台; 安装时由
+# tailscale-fetch 按本机架构拉 pkgs.tailscale.com 上的官方最新 tailscale 二进制。
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'openwrt/**'
+      - 'web/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump'
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build all-ipk & publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: ver
+        env:
+          BUMP: ${{ github.event.inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+          latest="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
+          [ -z "$latest" ] && latest="v0.9.9"   # 首次 -> v1.0.0
+          ver="${latest#v}"; IFS='.' read -r MA MI PA <<< "$ver"
+          case "$BUMP" in
+            major) MA=$((MA+1)); MI=0; PA=0 ;;
+            minor) MI=$((MI+1)); PA=0 ;;
+            *)     PA=$((PA+1)) ;;
+          esac
+          echo "version=${MA}.${MI}.${PA}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${MA}.${MI}.${PA}"     >> "$GITHUB_OUTPUT"
+          echo "next: v${MA}.${MI}.${PA} (bump=$BUMP, from $latest)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install -g pnpm@10.10.0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Install nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+
+      - name: Build all-arch ipk
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash openwrt/build-ipk.sh --version "${{ steps.ver.outputs.version }}" --out dist-ipk
+          ls -la dist-ipk
+
+      - name: Generate checksums
+        run: |
+          cd dist-ipk
+          sha256sum *.ipk > checksums.txt
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          body: |
+            ## luci-app-tailscaler-nat ${{ steps.ver.outputs.tag }}
+
+            OpenWrt Tailscale LuCI 插件，**单个 `all` 架构包，一个 ipk 装遍所有平台**，含「作为 NAT 网关」勾选开关。
+
+            ### 特性
+            - **Architecture: all** —— 不含 CPU 二进制；安装时 `tailscale-fetch` 按本机架构从 `pkgs.tailscale.com` 拉**官方最新稳定版** tailscale/tailscaled 静态二进制，核心永远最新。
+            - 自包含 procd 服务，自管 tailscaled，**不依赖系统自带 tailscale 源包**（自动停用以避免双开）。
+            - 「作为 NAT 网关」开关：开启后 LAN 内未装 Tailscale 的设备经本机访问整个 Tailscale 网络（masquerade）。
+
+            ### 安装
+            ```sh
+            opkg install luci-app-tailscaler_*_all.ipk
+            ```
+            依赖 `luci-base luci-compat kmod-tun ca-bundle`（官方源均有）。装好后 服务 → Tailscale 配置；NAT 网关还需在上游主路由把 Tailscale 网段静态路由指向本机 LAN 地址。完整性校验见 `checksums.txt`。
+          files: |
+            dist-ipk/*.ipk
+            dist-ipk/checksums.txt

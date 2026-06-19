@@ -1,0 +1,12 @@
+#!/bin/sh
+# 等 tailscaled 的 socket 就绪, 再 exec 后续命令(tailscale up ...)。
+# 用法: tailscale-upwait <socket> <cmd> [args...]
+sock="$1"; shift
+[ -n "$sock" ] || exit 1
+i=0
+while [ $i -lt 30 ]; do
+	[ -S "$sock" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+exec "$@"

@@ -1,0 +1,97 @@
+#!/bin/sh
+# =============================================================================
+# tailscale-fetch — 按本机 CPU 架构从 pkgs.tailscale.com 下载官方「最新稳定版」
+#   tailscale / tailscaled 静态二进制并安装到 /usr/sbin。
+#
+#   优先在线取 stable 最新版本号; 取不到则回退到随包 /usr/lib/tailscaler/VERSION。
+#   一个 all 包到处可装, 由本脚本按机器拉对应架构二进制 -> 核心永远最新。
+#
+# 用法: tailscale-fetch [version]   (version 可选, 形如 1.98.4, 留空=自动最新)
+# =============================================================================
+set -eu
+
+BASEURL="https://pkgs.tailscale.com/stable"
+FALLBACK_VER_FILE="/usr/lib/tailscaler/VERSION"
+TMPD="${TMPDIR:-/tmp}/tailscale-fetch.$$"
+
+log() { logger -t tailscale-fetch "$*" 2>/dev/null; echo "[tailscale-fetch] $*"; }
+cleanup() { rm -rf "$TMPD"; }
+trap cleanup EXIT INT TERM
+
+# --- HTTP 下载: 优先 uclient-fetch(自带), 回退 wget/curl ---
+fetch() { # fetch <url> <outfile>
+	if command -v uclient-fetch >/dev/null 2>&1; then
+		uclient-fetch -q -O "$2" "$1" && return 0
+	fi
+	if command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1" && return 0
+	fi
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL -o "$2" "$1" && return 0
+	fi
+	return 1
+}
+fetch_stdout() { # fetch_stdout <url>
+	if command -v uclient-fetch >/dev/null 2>&1; then
+		uclient-fetch -q -O - "$1" 2>/dev/null && return 0
+	fi
+	if command -v wget >/dev/null 2>&1; then
+		wget -q -O - "$1" 2>/dev/null && return 0
+	fi
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL "$1" 2>/dev/null && return 0
+	fi
+	return 1
+}
+
+# --- 映射 OpenWrt 架构 -> tailscale 架构 ---
+detect_arch() {
+	local a=""
+	[ -r /etc/openwrt_release ] && a="$(. /etc/openwrt_release 2>/dev/null; echo "${DISTRIB_ARCH:-}")"
+	[ -n "$a" ] || a="$(uname -m)"
+	case "$a" in
+		x86_64*|amd64*)             echo amd64 ;;
+		i386*|i486*|i586*|i686*|x86*) echo 386 ;;
+		aarch64*|arm64*)            echo arm64 ;;
+		armv5*|armv6*|armv7*|arm_*|arm-*|arm) echo arm ;;
+		mips64el*|mips64le*)        echo mips64le ;;
+		mips64*)                    echo mips64 ;;
+		mipsel*|mipsle*)            echo mipsle ;;
+		mips*)                      echo mips ;;
+		riscv64*)                   echo riscv64 ;;
+		*) echo "" ;;
+	esac
+}
+
+# --- 版本号: 入参 > 在线 stable 最新 > 随包兜底 ---
+resolve_version() {
+	local v="${1:-}"
+	[ -n "$v" ] && { echo "${v#v}"; return 0; }
+	v="$(fetch_stdout "${BASEURL}/?mode=json" | tr ',' '\n' | sed -n 's/.*"Version"[ :]*"\([0-9][^"]*\)".*/\1/p' | head -n1)"
+	[ -n "$v" ] && { echo "$v"; return 0; }
+	[ -r "$FALLBACK_VER_FILE" ] && { sed -n '1p' "$FALLBACK_VER_FILE" | tr -d ' \t\r\n'; return 0; }
+	return 1
+}
+
+ARCH="$(detect_arch)"
+[ -n "$ARCH" ] || { log "unsupported arch ($(uname -m)); abort"; exit 1; }
+
+VER="$(resolve_version "${1:-}")" || { log "cannot resolve tailscale version; abort"; exit 1; }
+TGZ="tailscale_${VER}_${ARCH}.tgz"
+URL="${BASEURL}/${TGZ}"
+
+log "fetching tailscale ${VER} for arch ${ARCH}"
+mkdir -p "$TMPD"
+fetch "$URL" "$TMPD/$TGZ" || { log "download failed: $URL"; exit 1; }
+
+tar -xzf "$TMPD/$TGZ" -C "$TMPD" || { log "extract failed"; exit 1; }
+SRCDIR="$TMPD/tailscale_${VER}_${ARCH}"
+[ -x "$SRCDIR/tailscaled" ] && [ -x "$SRCDIR/tailscale" ] || { log "binaries not found in tarball"; exit 1; }
+
+# 原子替换(先写 .new 再 mv), 避免覆盖运行中的二进制出问题
+mkdir -p /usr/sbin
+cp "$SRCDIR/tailscaled" /usr/sbin/tailscaled.new && chmod 0755 /usr/sbin/tailscaled.new && mv /usr/sbin/tailscaled.new /usr/sbin/tailscaled
+cp "$SRCDIR/tailscale"  /usr/sbin/tailscale.new  && chmod 0755 /usr/sbin/tailscale.new  && mv /usr/sbin/tailscale.new  /usr/sbin/tailscale
+
+log "installed tailscale ${VER} (${ARCH}) -> /usr/sbin/{tailscale,tailscaled}"
+exit 0

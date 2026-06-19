@@ -1,0 +1,99 @@
+# =============================================================================
+# nfpm 配置 — 生成 luci-app-tailscaler 的「单个 all 架构」OpenWrt .ipk
+#
+#   Architecture: all，不含任何 CPU 二进制，只装壳子：
+#     自包含 procd 服务(自跑 tailscaled) + UCI 配置 + LuCI 网页 + tailscale-fetch。
+#   一个包到处可装；安装时 postinst 调 tailscale-fetch 按本机 CPU 从
+#   pkgs.tailscale.com 拉「官方最新稳定版」tailscale/tailscaled 静态二进制。
+#
+#   __PKG_VERSION__ / __PKG_RELEASE__ 由 openwrt/build-ipk.sh 用 sed 渲染。
+#   产出可被 opkg (OpenWrt <= 24.10) 安装的 ipk。
+#   src 路径相对仓库根目录(build-ipk.sh 会 cd 到根目录后调 nfpm)。
+# =============================================================================
+
+name: "luci-app-tailscaler"
+arch: "all"
+platform: "linux"
+version: "__PKG_VERSION__"
+release: "__PKG_RELEASE__"
+section: "net"
+priority: "optional"
+maintainer: "mia-clark <mia-clark@users.noreply.github.com>"
+vendor: "mia-clark"
+homepage: "https://github.com/mia-clark/luci-app-tailscaler-nat"
+license: "MIT"
+description: |
+  Tailscale LuCI app (all-arch) with a gateway NAT (masquerade) toggle.
+  Ships a self-contained procd service that runs tailscaled, the LuCI web UI
+  and a fetcher that downloads the CPU-matching, latest official tailscale
+  static binaries from pkgs.tailscale.com on install. One package installs on
+  any architecture and always brings the newest tailscale core.
+
+# 只依赖 LuCI 壳子 + tun + ca 证书(下载二进制要 HTTPS)。tailscale 二进制由 fetch 拉，不算依赖。
+depends:
+  - "luci-base"
+  - "luci-compat"
+  - "kmod-tun"
+  - "ca-bundle"
+
+contents:
+  # 自包含 procd 服务(自跑 tailscaled + tailscale up + NAT 开关)
+  - src: "openwrt/files/etc/init.d/tailscaler"
+    dst: "/etc/init.d/tailscaler"
+    file_info:
+      mode: 0755
+
+  # UCI 默认配置 (config|noreplace：升级保留用户设置)
+  - src: "openwrt/files/etc/config/tailscaler"
+    dst: "/etc/config/tailscaler"
+    type: "config|noreplace"
+    file_info:
+      mode: 0644
+
+  # 按 CPU 拉官方最新静态二进制
+  - src: "openwrt/files/usr/sbin/tailscale-fetch"
+    dst: "/usr/sbin/tailscale-fetch"
+    file_info:
+      mode: 0755
+
+  # 等 tailscaled socket 就绪后再 tailscale up 的小包装器
+  - src: "openwrt/files/usr/sbin/tailscale-upwait"
+    dst: "/usr/sbin/tailscale-upwait"
+    file_info:
+      mode: 0755
+
+  # 随包默认版本号(fetch 离线兜底；在线优先取 stable 最新)
+  - src: "openwrt/files/usr/lib/tailscaler/VERSION"
+    dst: "/usr/lib/tailscaler/VERSION"
+    file_info:
+      mode: 0644
+
+  # LuCI 壳子：控制器 + 视图 + 前端 bundle + ACL + uci-defaults
+  - src: "openwrt/luci/controller/tailscaler.lua"
+    dst: "/usr/lib/lua/luci/controller/tailscaler.lua"
+    file_info:
+      mode: 0644
+  - src: "openwrt/luci/view/tailscaler/main.htm"
+    dst: "/usr/lib/lua/luci/view/tailscaler/main.htm"
+    file_info:
+      mode: 0644
+  - src: "web/dist/luci-static/tailscaler/index.js"
+    dst: "/www/luci-static/tailscaler/index.js"
+    file_info:
+      mode: 0644
+  - src: "openwrt/luci/acl/luci-app-tailscaler.json"
+    dst: "/usr/share/rpcd/acl.d/luci-app-tailscaler.json"
+    file_info:
+      mode: 0644
+  - src: "openwrt/luci/uci-defaults/50_luci-tailscaler"
+    dst: "/etc/uci-defaults/50_luci-tailscaler"
+    file_info:
+      mode: 0755
+
+scripts:
+  postinstall: "openwrt/scripts/postinst.sh"
+  preremove: "openwrt/scripts/prerm.sh"
+  postremove: "openwrt/scripts/postrm.sh"
+
+ipk:
+  arch: "all"
