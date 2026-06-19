@@ -1,0 +1,9 @@
+config settings
+	option enabled '0'
+	option acceptRoutes '0'
+	option advertiseRoutes ''
+	option hostname ''
+	option loginServer ''
+	option authKey ''
+	# 作为 NAT 网关(masquerade): 开启后本机为 LAN 设备转发去 Tailscale 网络的流量做源地址改写
+	option masq '0'
