@@ -63,9 +63,9 @@ jobs:
       - name: Setup Nodejs
         uses: actions/setup-node@v3
 
-      # 安装 pnpm
+      # 安装 pnpm (锁定版本: 与本地一致, 且早于 pnpm 的 minimum-release-age 供应链策略)
       - run: |
-          npm install pnpm -g
+          npm install -g pnpm@10.10.0
 
       # 打包 web 项目
       - run: |
