@@ -45,16 +45,20 @@ jobs:
         run: |
           set -euo pipefail
           latest="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
-          [ -z "$latest" ] && latest="v0.9.9"   # 首次 -> v1.0.0
-          ver="${latest#v}"; IFS='.' read -r MA MI PA <<< "$ver"
-          case "$BUMP" in
-            major) MA=$((MA+1)); MI=0; PA=0 ;;
-            minor) MI=$((MI+1)); PA=0 ;;
-            *)     PA=$((PA+1)) ;;
-          esac
-          echo "version=${MA}.${MI}.${PA}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${MA}.${MI}.${PA}"     >> "$GITHUB_OUTPUT"
-          echo "next: v${MA}.${MI}.${PA} (bump=$BUMP, from $latest)"
+          if [ -z "$latest" ]; then
+            VER="1.0.0"   # 首发
+          else
+            ver="${latest#v}"; IFS='.' read -r MA MI PA <<< "$ver"
+            case "$BUMP" in
+              major) MA=$((MA+1)); MI=0; PA=0 ;;
+              minor) MI=$((MI+1)); PA=0 ;;
+              *)     PA=$((PA+1)) ;;
+            esac
+            VER="${MA}.${MI}.${PA}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}"    >> "$GITHUB_OUTPUT"
+          echo "next: v${VER} (bump=$BUMP, from ${latest:-<none>})"
 
       - uses: actions/setup-node@v4
         with:
