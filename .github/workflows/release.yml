@@ -1,7 +1,7 @@
 name: Release
 
 # 全自动发布:
-#   - push main         -> 自动 patch bump -> nfpm 打单个 all ipk -> 发 GitHub Release
+#   - push main         -> 自动 patch bump -> nfpm 打 all 包(ipk + apk) -> 发 GitHub Release
 #   - workflow_dispatch -> 手动选 patch/minor/major
 #
 # 本包 Architecture=all (frpc 同款): 一个 ipk 装到任意 CPU/平台; 安装时由
@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   release:
-    name: Build all-ipk & publish release
+    name: Build all-arch ipk + apk & publish release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +71,7 @@ jobs:
       - name: Install nfpm
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
 
-      - name: Build all-arch ipk
+      - name: Build all-arch ipk + apk
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash openwrt/build-ipk.sh --version "${{ steps.ver.outputs.version }}" --out dist-ipk
@@ -80,7 +80,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist-ipk
-          sha256sum *.ipk > checksums.txt
+          sha256sum *.ipk *.apk > checksums.txt
           cat checksums.txt
 
       - name: Publish GitHub Release
@@ -99,10 +99,16 @@ jobs:
             - 「作为 NAT 网关」开关：开启后 LAN 内未装 Tailscale 的设备经本机访问整个 Tailscale 网络（masquerade）。
 
             ### 安装
-            ```sh
-            opkg install luci-app-tailscaler_*_all.ipk
-            ```
+            - **OpenWrt ≤ 24.10 (opkg)** —— 用 `_all.ipk`：
+              ```sh
+              opkg install luci-app-tailscaler_*_all.ipk
+              ```
+            - **OpenWrt 25.x+ (apk / APKv3)** —— 用 `_all.apk`（未签名，需 `--allow-untrusted`）：
+              ```sh
+              apk add --allow-untrusted ./luci-app-tailscaler_*_all.apk
+              ```
             依赖 `luci-base luci-compat kmod-tun ca-bundle`（官方源均有）。装好后 服务 → Tailscale 配置；NAT 网关还需在上游主路由把 Tailscale 网段静态路由指向本机 LAN 地址。完整性校验见 `checksums.txt`。
           files: |
             dist-ipk/*.ipk
+            dist-ipk/*.apk
             dist-ipk/checksums.txt

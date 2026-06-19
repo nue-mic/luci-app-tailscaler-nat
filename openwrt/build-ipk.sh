@@ -46,17 +46,27 @@ if [ "$SKIP_WEB" = 0 ]; then
 fi
 [ -f web/dist/luci-static/tailscaler/index.js ] || { echo "[x] web/dist/luci-static/tailscaler/index.js missing" >&2; exit 1; }
 
-# 2) 同步随包 VERSION 文件(fetch 离线兜底版本)— 用仓库内的 tailscale 默认版本, 不覆盖
-#    (随包 VERSION 是 tailscale 二进制版本, 与本 ipk 版本 $VERSION 无关)
+# 2) 规范化所有随包文本文件为 LF —— 关键!
+#    Windows(CRLF) 的 LuCI 模板/shell 脚本会被解析器拒绝(main.htm 报 unfinished string)。
+echo "[*] normalizing line endings to LF ..."
+{ find openwrt -type f; echo web/dist/luci-static/tailscaler/index.js; } | while read -r f; do
+  [ -f "$f" ] && sed -i 's/\r$//' "$f"
+done
 
-# 3) 渲染 nfpm 配置并打包
+# 3) 渲染 nfpm 配置并打包: ipk(opkg, OpenWrt<=24.10) + apk(APKv3, OpenWrt 25.x+)
 mkdir -p "$OUT"
 TMP_YAML="$(mktemp)"
 trap 'rm -f "$TMP_YAML"' EXIT
 sed -e "s/__PKG_VERSION__/${VERSION}/g" -e "s/__PKG_RELEASE__/${PKG_RELEASE}/g" \
     openwrt/nfpm.yaml > "$TMP_YAML"
 
-OUTFILE="${OUT}/luci-app-tailscaler_${VERSION}-${PKG_RELEASE}_all.ipk"
-echo "[*] nfpm packaging -> ${OUTFILE}"
-nfpm package -f "$TMP_YAML" -p ipk -t "$OUTFILE"
-echo "[+] built: ${OUTFILE} ($(wc -c < "$OUTFILE" | tr -d ' ') bytes)"
+IPK="${OUT}/luci-app-tailscaler_${VERSION}-${PKG_RELEASE}_all.ipk"
+echo "[*] nfpm packaging ipk -> ${IPK}"
+nfpm package -f "$TMP_YAML" -p ipk -t "$IPK"
+echo "[+] built: ${IPK} ($(wc -c < "$IPK" | tr -d ' ') bytes)"
+
+# apk(APKv3) for OpenWrt 25.x+ (apk-tools). 未签名, 装时需 apk add --allow-untrusted。
+APK="${OUT}/luci-app-tailscaler_${VERSION}-${PKG_RELEASE}_all.apk"
+echo "[*] nfpm packaging apk -> ${APK}"
+nfpm package -f "$TMP_YAML" -p apk -t "$APK"
+echo "[+] built: ${APK} ($(wc -c < "$APK" | tr -d ' ') bytes)"

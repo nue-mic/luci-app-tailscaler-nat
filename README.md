@@ -13,15 +13,18 @@ OpenWrt 上的 Tailscale LuCI 管理插件 —— **单个 `all` 架构包，一
 
 ## 安装
 
-从 [Releases](https://github.com/mia-clark/luci-app-tailscaler-nat/releases) 下载 `luci-app-tailscaler_*_all.ipk`（任意架构同一个包），然后：
+从 [Releases](https://github.com/mia-clark/luci-app-tailscaler-nat/releases) 下载对应包（任意 CPU 架构同一个包）：
 
-```sh
-opkg install luci-app-tailscaler_*_all.ipk
-```
+- **OpenWrt ≤ 24.10（opkg）** —— `_all.ipk`：
+  ```sh
+  opkg install luci-app-tailscaler_*_all.ipk
+  ```
+- **OpenWrt 25.x+（apk / APKv3）** —— `_all.apk`（未签名，需 `--allow-untrusted`）：
+  ```sh
+  apk add --allow-untrusted ./luci-app-tailscaler_*_all.apk
+  ```
 
 依赖：`luci-base luci-compat kmod-tun ca-bundle`（官方源均有）。安装时会自动按 CPU 拉取最新 tailscale 二进制（需联网，HTTPS）。
-
-> OpenWrt 25.x+ 默认 apk(APKv3) 的设备暂不适用该 ipk，可手动放置文件或后续提供 apk。
 
 ## 「作为 NAT 网关」
 
