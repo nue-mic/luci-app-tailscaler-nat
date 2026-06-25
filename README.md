@@ -13,7 +13,7 @@ OpenWrt 上的 Tailscale LuCI 管理插件 —— **单个 `all` 架构包，一
 
 ## 安装
 
-从 [Releases](https://github.com/mia-clark/luci-app-tailscaler-nat/releases) 下载对应包（任意 CPU 架构同一个包）：
+从 [Releases](https://github.com/nue-mic/luci-app-tailscaler-nat/releases) 下载对应包（任意 CPU 架构同一个包）：
 
 - **OpenWrt ≤ 24.10（opkg）** —— `_all.ipk`：
   ```sh
