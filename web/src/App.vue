@@ -6,7 +6,17 @@
             Tailscale 连接您的设备，以便轻松访问远程资源。<br>
             详情请查看 <a href="https://tailscale.com" target="_blank">tailscale</a>
         </div>
-        <!--  -->
+        <!-- tab 切换 -->
+        <ul class="cbi-tabmenu">
+            <li :class="tab === 'basic' ? 'cbi-tab' : 'cbi-tab-disabled'">
+                <a href="#basic" @click="tab = 'basic'">基本设置</a>
+            </li>
+            <li :class="tab === 'info' ? 'cbi-tab' : 'cbi-tab-disabled'">
+                <a href="#info" @click="tab = 'info'">连接信息</a>
+            </li>
+        </ul>
+        <!-- ================= 基本设置 ================= -->
+        <div v-show="tab === 'basic'">
         <div class="cbi-section">
             <h3>服务状态</h3>
             <div class="cbi-section-node">
@@ -38,6 +48,24 @@
                                 （{{ status.Self.HostName }}）
                             </template>
                         </a>
+                    </div>
+                </div>
+                <div class="cbi-value cbi-value-last" v-if="selfIPv4.length">
+                    <label class="cbi-value-title">IPv4 地址</label>
+                    <div class="cbi-value-field">
+                        <code v-for="ip in selfIPv4" :key="ip" class="ts-ip">{{ ip }}</code>
+                    </div>
+                </div>
+                <div class="cbi-value cbi-value-last" v-if="selfIPv6.length">
+                    <label class="cbi-value-title">IPv6 地址</label>
+                    <div class="cbi-value-field">
+                        <code v-for="ip in selfIPv6" :key="ip" class="ts-ip">{{ ip }}</code>
+                    </div>
+                </div>
+                <div class="cbi-value cbi-value-last" v-if="status?.Self?.DNSName">
+                    <label class="cbi-value-title">MagicDNS 名称</label>
+                    <div class="cbi-value-field">
+                        <code class="ts-ip">{{ trimDot(status.Self.DNSName) }}</code>
                     </div>
                 </div>
                 <div class="cbi-value cbi-value-last" v-if="status?.AuthURL">
@@ -147,17 +175,251 @@
         <span class="cbi-page-actions control-group">
             <button class="btn cbi-button cbi-button-apply" @click="onSubmit" :disabled="disabled">保存并应用</button>
         </span>
+        </div>
+        <!-- ================= 连接信息 ================= -->
+        <div v-show="tab === 'info'">
+            <div class="cbi-section" v-if="loading">
+                <div class="cbi-section-descr">加载中...</div>
+            </div>
+            <div class="cbi-section" v-else-if="!status?.BackendState">
+                <h3>登录信息</h3>
+                <div class="cbi-section-descr" style="color:red">服务未运行，无法获取连接信息。请先在「基本设置」中启用。</div>
+            </div>
+            <template v-else>
+                <!-- 登录信息 -->
+                <div class="cbi-section">
+                    <h3>登录信息</h3>
+                    <div class="cbi-section-node">
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">登录状态</label>
+                            <div class="cbi-value-field">
+                                <span :style="{ color: status.BackendState === 'Running' ? 'green' : 'orange' }">
+                                    {{ stateText(status.BackendState) }}
+                                </span>
+                                <small class="ts-muted">（{{ status.BackendState }}）</small>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.AuthURL">
+                            <label class="cbi-value-title">验证绑定</label>
+                            <div class="cbi-value-field">
+                                <a :href="status.AuthURL" target="_blank">{{ status.AuthURL }}</a>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="user?.DisplayName || user?.LoginName">
+                            <label class="cbi-value-title">登录账户</label>
+                            <div class="cbi-value-field">
+                                {{ user.DisplayName }}
+                                <small class="ts-muted" v-if="user.LoginName && user.LoginName !== user.DisplayName">
+                                    （{{ user.LoginName }}）
+                                </small>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.CurrentTailnet?.Name">
+                            <label class="cbi-value-title">Tailnet</label>
+                            <div class="cbi-value-field">{{ status.CurrentTailnet.Name }}</div>
+                        </div>
+                        <div class="cbi-value" v-if="magicDNSSuffix">
+                            <label class="cbi-value-title">MagicDNS</label>
+                            <div class="cbi-value-field">
+                                <code class="ts-ip">{{ magicDNSSuffix }}</code>
+                                <small class="ts-muted" v-if="status.CurrentTailnet">
+                                    {{ status.CurrentTailnet.MagicDNSEnabled ? '已启用' : '未启用' }}
+                                </small>
+                            </div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">控制服务器</label>
+                            <div class="cbi-value-field">
+                                {{ config.loginServer || 'Tailscale 官方 (controlplane.tailscale.com)' }}
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.Self">
+                            <label class="cbi-value-title">密钥过期时间</label>
+                            <div class="cbi-value-field">
+                                <span v-if="status.Self.Expired" style="color:red">已过期</span>
+                                <template v-else>{{ status.Self.KeyExpiry ? formatTime(status.Self.KeyExpiry) : '永不过期' }}</template>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.Version">
+                            <label class="cbi-value-title">Tailscale 版本</label>
+                            <div class="cbi-value-field">{{ status.Version }}</div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">健康检查</label>
+                            <div class="cbi-value-field">
+                                <span v-if="!status.Health?.length" style="color:green">正常</span>
+                                <div v-else v-for="(h, i) in status.Health" :key="i" style="color:orange">{{ h }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- 本机节点 -->
+                <div class="cbi-section" v-if="status.Self">
+                    <h3>本机节点</h3>
+                    <div class="cbi-section-node">
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">主机名</label>
+                            <div class="cbi-value-field">
+                                {{ status.Self.HostName }}
+                                <span :style="{ color: status.Self.Online ? 'green' : 'red' }">
+                                    ● {{ status.Self.Online ? '在线' : '离线' }}
+                                </span>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.Self.DNSName">
+                            <label class="cbi-value-title">DNS 名称</label>
+                            <div class="cbi-value-field"><code class="ts-ip">{{ trimDot(status.Self.DNSName) }}</code></div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">IPv4 地址</label>
+                            <div class="cbi-value-field">
+                                <code v-for="ip in selfIPv4" :key="ip" class="ts-ip">{{ ip }}</code>
+                                <template v-if="!selfIPv4.length">-</template>
+                            </div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">IPv6 地址</label>
+                            <div class="cbi-value-field">
+                                <code v-for="ip in selfIPv6" :key="ip" class="ts-ip">{{ ip }}</code>
+                                <template v-if="!selfIPv6.length">-</template>
+                            </div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">已公开网段</label>
+                            <div class="cbi-value-field">
+                                <code v-for="r in status.Self.PrimaryRoutes || []" :key="r" class="ts-ip">{{ r }}</code>
+                                <template v-if="!status.Self.PrimaryRoutes?.length">-</template>
+                                <div class="cbi-value-description">已被控制台批准并生效的子网路由</div>
+                            </div>
+                        </div>
+                        <div class="cbi-value" v-if="status.Self.Tags?.length">
+                            <label class="cbi-value-title">标签</label>
+                            <div class="cbi-value-field">{{ status.Self.Tags.join(', ') }}</div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">出口节点</label>
+                            <div class="cbi-value-field">
+                                {{ status.Self.ExitNodeOption ? '已作为出口节点' : '否' }}
+                            </div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">DERP 中继</label>
+                            <div class="cbi-value-field">{{ status.Self.Relay || '-' }}</div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">本机端点</label>
+                            <div class="cbi-value-field">
+                                <code v-for="a in status.Self.Addrs || []" :key="a" class="ts-ip">{{ a }}</code>
+                                <template v-if="!status.Self.Addrs?.length">-</template>
+                                <div class="cbi-value-description">其它节点尝试直连本机时使用的公网/内网地址</div>
+                            </div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">节点 ID</label>
+                            <div class="cbi-value-field"><code class="ts-ip">{{ status.Self.ID }}</code></div>
+                        </div>
+                        <div class="cbi-value">
+                            <label class="cbi-value-title">节点公钥</label>
+                            <div class="cbi-value-field"><code class="ts-ip ts-break">{{ status.Self.PublicKey }}</code></div>
+                        </div>
+                        <div class="cbi-value" v-if="formatTime(status.Self.Created) !== '-'">
+                            <label class="cbi-value-title">加入时间</label>
+                            <div class="cbi-value-field">{{ formatTime(status.Self.Created) }}</div>
+                        </div>
+                    </div>
+                </div>
+                <!-- 网络中的设备 -->
+                <div class="cbi-section">
+                    <h3>网络中的设备（{{ peers.filter(p => p.Online).length }} 在线 / {{ peers.length }} 台）</h3>
+                    <div class="cbi-section-descr" v-if="!peers.length">暂无其它设备</div>
+                    <div v-else class="ts-table-wrap">
+                        <table class="table cbi-section-table">
+                            <tr class="tr table-titles">
+                                <th class="th">设备</th>
+                                <th class="th">IPv4</th>
+                                <th class="th">IPv6</th>
+                                <th class="th">系统</th>
+                                <th class="th">状态</th>
+                                <th class="th">连接方式</th>
+                                <th class="th">流量 ↓/↑</th>
+                            </tr>
+                            <tr class="tr cbi-rowstyle-1" v-for="p in peers" :key="p.PublicKey">
+                                <td class="td">
+                                    <div>{{ p.HostName }}</div>
+                                    <small class="ts-muted">{{ trimDot(p.DNSName) }}</small>
+                                    <div v-if="p.ExitNodeOption"><small style="color:#1e88e5">可作为出口节点{{ p.ExitNode ? '（使用中）' : '' }}</small></div>
+                                    <div v-if="p.PrimaryRoutes?.length"><small class="ts-muted">子网: {{ p.PrimaryRoutes.join(', ') }}</small></div>
+                                </td>
+                                <td class="td"><code v-for="ip in ipv4(p.TailscaleIPs)" :key="ip" class="ts-ip">{{ ip }}</code></td>
+                                <td class="td"><code v-for="ip in ipv6(p.TailscaleIPs)" :key="ip" class="ts-ip ts-break">{{ ip }}</code></td>
+                                <td class="td">{{ p.OS || '-' }}</td>
+                                <td class="td">
+                                    <span v-if="p.Online" style="color:green">● 在线</span>
+                                    <template v-else>
+                                        <span style="color:#999">● 离线</span>
+                                        <div><small class="ts-muted">最后在线: {{ formatTime(p.LastSeen) }}</small></div>
+                                    </template>
+                                </td>
+                                <td class="td">
+                                    <template v-if="p.CurAddr">直连<div><small class="ts-muted">{{ p.CurAddr }}</small></div></template>
+                                    <template v-else-if="p.Relay && p.Active">中继 ({{ p.Relay }})</template>
+                                    <template v-else-if="p.Online">空闲</template>
+                                    <template v-else>-</template>
+                                </td>
+                                <td class="td">{{ formatBytes(p.RxBytes) }} / {{ formatBytes(p.TxBytes) }}</td>
+                            </tr>
+                        </table>
+                    </div>
+                </div>
+            </template>
+        </div>
     </div>
 </template>
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 const BASEURL = "/cgi-bin/luci/admin/services/tailscaler"
+const tab = ref<'basic' | 'info'>(location.hash === '#info' ? 'info' : 'basic')
 const loading = ref(true)
 const disabled = ref(false)
 const config = ref<ResponseConfig>({})
 const status = ref<ResponseStatus>({})
 const user = ref<ResponseStatusUser>({})
 const userID = ref<number>()
+
+// ---- 展示辅助 ----
+const ipv4 = (ips?: string[] | null) => (ips || []).filter(ip => !ip.includes(':'))
+const ipv6 = (ips?: string[] | null) => (ips || []).filter(ip => ip.includes(':'))
+const trimDot = (s?: string) => (s || '').replace(/\.$/, '')
+// Go 零值时间为 0001-01-01T00:00:00Z
+const formatTime = (s?: string) => {
+    if (!s || s.startsWith('0001-')) return '-'
+    const d = new Date(s)
+    return isNaN(d.getTime()) ? s : d.toLocaleString()
+}
+const formatBytes = (n?: number) => {
+    if (!n) return '0 B'
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let i = 0
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+    return `${n.toFixed(i ? 1 : 0)} ${units[i]}`
+}
+const STATE_TEXT: Record<string, string> = {
+    Running: '已连接',
+    Starting: '启动中',
+    NeedsLogin: '需要登录',
+    NeedsMachineAuth: '等待管理员批准',
+    Stopped: '已停止',
+    NoState: '未初始化',
+    InUseOtherUser: '被其它用户占用',
+}
+const stateText = (s?: string) => (s && STATE_TEXT[s]) || s || '-'
+
+const selfIPv4 = computed(() => ipv4(status.value.Self?.TailscaleIPs || status.value.TailscaleIPs))
+const selfIPv6 = computed(() => ipv6(status.value.Self?.TailscaleIPs || status.value.TailscaleIPs))
+const magicDNSSuffix = computed(() => status.value.CurrentTailnet?.MagicDNSSuffix || status.value.MagicDNSSuffix || '')
+// 在线优先, 再按主机名排序
+const peers = computed(() => Object.values(status.value.Peer || {}).sort((a, b) =>
+    Number(b.Online) - Number(a.Online) || (a.HostName || '').localeCompare(b.HostName || '')))
 const request = (input: string, init?: RequestInit | undefined) => {
     const uri = `${BASEURL}${input}`
     return fetch(uri, init)
@@ -280,4 +542,19 @@ const onLogout = async () => {
     }
 }
 </script>
-<style scoped></style>
+<style scoped>
+.ts-ip {
+    display: inline-block;
+    margin: 0 6px 2px 0;
+    user-select: all;
+}
+.ts-break {
+    word-break: break-all;
+}
+.ts-muted {
+    color: #888;
+}
+.ts-table-wrap {
+    overflow-x: auto;
+}
+</style>
