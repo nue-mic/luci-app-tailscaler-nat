@@ -172,6 +172,66 @@
             </div>
         </div>
         <!--  -->
+        <div class="cbi-section">
+            <h3>核心升级</h3>
+            <div class="cbi-section-descr">
+                只升级 tailscale / tailscaled 核心二进制（来自 pkgs.tailscale.com 官方稳定版，sha256 校验）。
+                升级后自动重启并重新连接，失败自动回滚到旧版本，无需重新登录。
+            </div>
+            <div class="cbi-section-node">
+                <div class="cbi-value">
+                    <label class="cbi-value-title">核心版本</label>
+                    <div class="cbi-value-field">
+                        <span v-if="checking">检查中...</span>
+                        <template v-else>
+                            当前 <code class="ts-ip">{{ version.current || '未安装' }}</code>
+                            最新 <code class="ts-ip">{{ version.latest || '获取失败' }}</code>
+                            <span v-if="version.upgradable" style="color:orange">有新版本</span>
+                            <span v-else-if="version.latest" style="color:green">已是最新</span>
+                            <small class="ts-muted" v-if="version.arch">（{{ version.arch }}）</small>
+                        </template>
+                    </div>
+                </div>
+                <div class="cbi-value">
+                    <label class="cbi-value-title">操作</label>
+                    <div class="cbi-value-field">
+                        <button class="btn cbi-button" @click="getVersion(true)" :disabled="checking || upgrading">检查更新</button>
+                        <button class="btn cbi-button cbi-button-apply" style="margin-left:8px" @click="onUpgrade"
+                            :disabled="checking || upgrading || !version.upgradable">
+                            {{ upgrading ? '升级中...' : (version.upgradable ? `升级到 ${version.latest}` : '升级核心') }}
+                        </button>
+                    </div>
+                </div>
+                <div class="cbi-value" v-if="upgrading || upgradeStatus.log">
+                    <label class="cbi-value-title">升级进度</label>
+                    <div class="cbi-value-field">
+                        <div :style="{ color: upgradeStateColor }">
+                            {{ upgradeStateText }}
+                            <span v-if="upgradeNetErr" style="color:orange">（与路由器的连接暂时中断，等待恢复...）</span>
+                        </div>
+                        <pre class="ts-log">{{ upgradeStatus.log || '...' }}</pre>
+                    </div>
+                </div>
+                <div class="cbi-value">
+                    <label class="cbi-value-title">定时自动升级</label>
+                    <div class="cbi-value-field">
+                        <div class="cbi-checkbox">
+                            <input name="autoupgrade" type="checkbox" :value="false" v-model="config.autoUpgrade">
+                            <label></label>
+                        </div>
+                        <select v-if="config.autoUpgrade" class="cbi-input-select" style="width:auto;margin-left:8px"
+                            v-model.number="config.autoUpgradeHour">
+                            <option v-for="h in 24" :key="h - 1" :value="h - 1">每天 {{ String(h - 1).padStart(2, '0') }}:30</option>
+                        </select>
+                        <div class="cbi-value-description">
+                            默认关闭。开启后每天定时检查，有新版本才升级，升级期间 Tailscale 会中断约 10~60 秒。<br>
+                            需启用服务，并点「保存并应用」后生效。
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <!--  -->
         <span class="cbi-page-actions control-group">
             <button class="btn cbi-button cbi-button-apply" @click="onSubmit" :disabled="disabled">保存并应用</button>
         </span>
@@ -522,6 +582,96 @@ const onSubmit = async () => {
     }
 
 }
+// ---- 核心升级 ----
+const version = ref<ResponseVersion>({})
+const checking = ref(false)
+const upgrading = ref(false)
+const upgradeNetErr = ref(false)
+const upgradeStatus = ref<ResponseUpgradeStatus>({})
+const UPGRADE_STATE_TEXT: Record<string, [string, string]> = {
+    running: ['正在升级...', '#1e88e5'],
+    success: ['升级成功', 'green'],
+    uptodate: ['已是最新版本，无需升级', 'green'],
+    failed: ['升级失败，现有版本未改动', 'red'],
+    rollback: ['新版本未能重新连接，已自动回滚到旧版本', 'red'],
+    interrupted: ['升级进程意外中断，请查看日志', 'red'],
+}
+const upgradeStateText = computed(() => UPGRADE_STATE_TEXT[upgradeStatus.value.state || '']?.[0] || '')
+const upgradeStateColor = computed(() => UPGRADE_STATE_TEXT[upgradeStatus.value.state || '']?.[1] || 'inherit')
+
+const getVersion = async (refresh = false) => {
+    checking.value = true
+    try {
+        const resp = await request(`/version${refresh ? '?refresh=1' : ''}`, { method: "GET" })
+        version.value = await resp.json() as ResponseVersion
+    } catch (error) {
+        console.log(error);
+    } finally {
+        checking.value = false
+    }
+}
+// 轮询升级进度。重启 tailscaled 时若经 Tailscale 访问本页会短暂断连, 请求失败只提示并继续轮询
+let staleCount = 0
+const pollUpgrade = async () => {
+    try {
+        const resp = await request("/upgrade_status", { method: "GET" })
+        const res = await resp.json() as ResponseUpgradeStatus
+        upgradeNetErr.value = false
+        upgradeStatus.value = res
+        if (res.state === 'running') {
+            // state 仍是 running 但进程已不在: 连续多次即视为中断(刚启动时进程可能还没写锁)
+            staleCount = res.running ? 0 : staleCount + 1
+            if (staleCount < 5) {
+                setTimeout(pollUpgrade, 2000)
+                return
+            }
+            upgradeStatus.value.state = 'interrupted'
+        }
+        upgrading.value = false
+        getVersion(true)
+        getStatus()
+    } catch (error) {
+        upgradeNetErr.value = true
+        setTimeout(pollUpgrade, 3000)
+    }
+}
+const onUpgrade = async () => {
+    if (!confirm(`确定将 tailscale 核心从 ${version.value.current || '未安装'} 升级到 ${version.value.latest}？\n升级期间 Tailscale 会中断约 10~60 秒，若你正通过 Tailscale 访问本页面会暂时断开。`)) {
+        return
+    }
+    upgrading.value = true
+    staleCount = 0
+    upgradeStatus.value = { state: 'running', log: '' }
+    try {
+        const resp = await request("/upgrade", { method: "POST" })
+        const res = await resp.json() as { started?: boolean, error?: string }
+        if (!res.started && res.error !== 'upgrade already running') {
+            alert(`启动升级失败：${res.error || '未知错误'}`)
+            upgrading.value = false
+            return
+        }
+    } catch (error) {
+        console.log(error);
+    }
+    setTimeout(pollUpgrade, 2000)
+}
+// 打开页面时: 若有升级正在进行(如刷新了页面), 接着显示进度
+const resumeUpgrade = async () => {
+    try {
+        const resp = await request("/upgrade_status", { method: "GET" })
+        const res = await resp.json() as ResponseUpgradeStatus
+        if (res.running) {
+            upgradeStatus.value = res
+            upgrading.value = true
+            pollUpgrade()
+        }
+    } catch (error) {
+        console.log(error);
+    }
+}
+getVersion()
+resumeUpgrade()
+
 const onLogout = async () => {
     if (!confirm("是否注销当前登录并且解绑当前设备？")) {
         return
@@ -556,5 +706,17 @@ const onLogout = async () => {
 }
 .ts-table-wrap {
     overflow-x: auto;
+}
+.ts-log {
+    max-height: 240px;
+    overflow: auto;
+    margin: 6px 0 0;
+    padding: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: rgba(127, 127, 127, 0.08);
+    border-radius: 4px;
 }
 </style>

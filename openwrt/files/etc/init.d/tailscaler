@@ -15,6 +15,9 @@ TS_PORT_DEFAULT="41641"
 NAT_SNAT_FILE="/usr/share/nftables.d/chain-post/srcnat/30-tailscaler-nat.nft"
 NAT_FWD_FILE="/usr/share/nftables.d/chain-post/forward/30-tailscaler-nat.nft"
 
+CRON_FILE="/etc/crontabs/root"
+CRON_TAG="# tailscaler-auto-upgrade"
+
 get_config() {
 	config_get_bool enabled $1 enabled 1
 	config_get_bool acceptRoutes $1 acceptRoutes 0
@@ -24,6 +27,27 @@ get_config() {
 	config_get hostname $1 hostname ""
 	config_get advertiseRoutes $1 advertiseRoutes ""
 	config_get port $1 port "$TS_PORT_DEFAULT"
+	config_get_bool autoUpgrade $1 autoUpgrade 0
+	config_get autoUpgradeHour $1 autoUpgradeHour 4
+}
+
+# 定时自动升级核心: 按开关写入/删除 crontab 行(内容不变则不动 cron)
+# $1: 1=启用  $2: 每天几点(0-23)
+apply_cron() {
+	local want="$1" hour="$2" line="" cur
+	case "$hour" in ''|*[!0-9]*) hour=4 ;; esac
+	[ "$hour" -le 23 ] || hour=4
+	[ "$want" = 1 ] && line="30 ${hour} * * * /usr/sbin/tailscale-upgrade --auto >/dev/null 2>&1 ${CRON_TAG}"
+	cur="$(grep -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null)"
+	[ "$cur" = "$line" ] && return 0
+	mkdir -p "${CRON_FILE%/*}"
+	touch "$CRON_FILE"
+	grep -vF "$CRON_TAG" "$CRON_FILE" > "$CRON_FILE.tmp"
+	[ -n "$line" ] && echo "$line" >> "$CRON_FILE.tmp"
+	mv -f "$CRON_FILE.tmp" "$CRON_FILE"
+	[ -n "$line" ] && /etc/init.d/cron enable >/dev/null 2>&1
+	/etc/init.d/cron restart >/dev/null 2>&1
+	logger -t tailscaler "auto upgrade: ${line:-disabled}"
 }
 
 # 二进制不存在则联网拉取官方最新
@@ -71,6 +95,7 @@ apply_firewall() {
 start_service() {
 	config_load tailscaler
 	config_foreach get_config settings
+	apply_cron "$([ "$enabled" = 1 ] && echo "$autoUpgrade" || echo 0)" "$autoUpgradeHour"
 	if [ "$enabled" != 1 ]; then
 		stop_service
 		return 1

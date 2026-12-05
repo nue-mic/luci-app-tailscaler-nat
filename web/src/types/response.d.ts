@@ -9,6 +9,24 @@ declare interface ResponseConfig {
     advertiseRoutes?: string
     loginServer?: string
     authkey?: string
+    // 定时自动升级核心(默认关闭)
+    autoUpgrade?: boolean
+    autoUpgradeHour?: number
+}
+
+// tailscale-fetch --check
+declare interface ResponseVersion {
+    current?: string
+    latest?: string
+    arch?: string
+    upgradable?: boolean
+}
+
+// 核心升级进度
+declare interface ResponseUpgradeStatus {
+    state?: 'idle' | 'running' | 'success' | 'uptodate' | 'failed' | 'rollback' | string
+    running?: boolean
+    log?: string
 }
 
 // tailscale status --json

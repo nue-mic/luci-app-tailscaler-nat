@@ -6,16 +6,31 @@
 #   优先在线取 stable 最新版本号; 取不到则回退到随包 /usr/lib/tailscaler/VERSION。
 #   一个 all 包到处可装, 由本脚本按机器拉对应架构二进制 -> 核心永远最新。
 #
-# 用法: tailscale-fetch [version]   (version 可选, 形如 1.98.4, 留空=自动最新)
+# 用法:
+#   tailscale-fetch [--force] [--keep-backup] [version]
+#       安装/升级二进制。version 形如 1.98.4, 留空=在线最新。
+#       已是目标版本则跳过(--force 强制重装)。
+#       --keep-backup: 旧二进制保留为 /usr/sbin/{tailscale,tailscaled}.bak (供回滚)
+#   tailscale-fetch --check [--no-cache]
+#       只查询, 输出 JSON: {"current":"x","latest":"y","arch":"z","upgradable":bool}
+#       在线最新版本缓存 10 分钟(--no-cache 跳过缓存)
+#
+#   安全: 压缩包用官方 .sha256 校验; 二进制先完整写成 .new 再改名替换,
+#         任一步失败都不会动到现有二进制。
 # =============================================================================
 set -eu
 
 BASEURL="https://pkgs.tailscale.com/stable"
 FALLBACK_VER_FILE="/usr/lib/tailscaler/VERSION"
+LATEST_CACHE="/tmp/tailscaler-latest"
+BIN_DIR="/usr/sbin"
 TMPD="${TMPDIR:-/tmp}/tailscale-fetch.$$"
 
-log() { logger -t tailscale-fetch "$*" 2>/dev/null; echo "[tailscale-fetch] $*"; }
-cleanup() { rm -rf "$TMPD"; }
+log() { logger -t tailscale-fetch "$*" 2>/dev/null || true; echo "[tailscale-fetch] $*"; }
+cleanup() {
+	rm -rf "$TMPD"
+	rm -f "$BIN_DIR/tailscaled.new" "$BIN_DIR/tailscale.new"
+}
 trap cleanup EXIT INT TERM
 
 # --- HTTP 下载: 优先 uclient-fetch(自带), 回退 wget/curl ---
@@ -31,15 +46,15 @@ fetch() { # fetch <url> <outfile>
 	fi
 	return 1
 }
-fetch_stdout() { # fetch_stdout <url>
+fetch_stdout() { # fetch_stdout <url>  (小文件, 10 秒超时, 避免断网时 LuCI 请求卡住)
 	if command -v uclient-fetch >/dev/null 2>&1; then
-		uclient-fetch -q -O - "$1" 2>/dev/null && return 0
+		uclient-fetch -q -T 10 -O - "$1" 2>/dev/null && return 0
 	fi
 	if command -v wget >/dev/null 2>&1; then
 		wget -q -O - "$1" 2>/dev/null && return 0
 	fi
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL "$1" 2>/dev/null && return 0
+		curl -fsSL -m 10 "$1" 2>/dev/null && return 0
 	fi
 	return 1
 }
@@ -63,35 +78,128 @@ detect_arch() {
 	esac
 }
 
-# --- 版本号: 入参 > 在线 stable 最新 > 随包兜底 ---
-resolve_version() {
-	local v="${1:-}"
-	[ -n "$v" ] && { echo "${v#v}"; return 0; }
-	v="$(fetch_stdout "${BASEURL}/?mode=json" | tr ',' '\n' | sed -n 's/.*"Version"[ :]*"\([0-9][^"]*\)".*/\1/p' | head -n1)"
-	[ -n "$v" ] && { echo "$v"; return 0; }
-	[ -r "$FALLBACK_VER_FILE" ] && { sed -n '1p' "$FALLBACK_VER_FILE" | tr -d ' \t\r\n'; return 0; }
-	return 1
+# 当前已装版本(未装/不可执行则为空)
+current_version() {
+	[ -x "$BIN_DIR/tailscale" ] || return 0
+	"$BIN_DIR/tailscale" version 2>/dev/null | sed -n '1p' | tr -d ' \t\r\n' || true
 }
 
+# 在线 stable 最新版本号; $1=1 时允许读 10 分钟内的缓存
+online_latest() {
+	local v=""
+	if [ "${1:-0}" = 1 ] && [ -s "$LATEST_CACHE" ] && \
+		[ -n "$(find "$LATEST_CACHE" -mmin -10 2>/dev/null)" ]; then
+		cat "$LATEST_CACHE"; return 0
+	fi
+	v="$(fetch_stdout "${BASEURL}/?mode=json" | tr ',' '\n' | sed -n 's/.*"Version"[ :]*"\([0-9][^"]*\)".*/\1/p' | head -n1)"
+	[ -n "$v" ] || return 1
+	echo "$v" > "$LATEST_CACHE" 2>/dev/null || true
+	echo "$v"
+}
+
+# 版本比较: $1 > $2 则返回 0 (按 . 分段数值比较)
+ver_gt() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		na = split(a, x, "."); nb = split(b, y, ".")
+		n = na > nb ? na : nb
+		for (i = 1; i <= n; i++) {
+			if ((x[i] + 0) > (y[i] + 0)) exit 0
+			if ((x[i] + 0) < (y[i] + 0)) exit 1
+		}
+		exit 1
+	}'
+}
+
+# --- 参数 ---
+CHECK=0; NOCACHE=0; FORCE=0; KEEP_BAK=0; WANT_VER=""
+for arg in "$@"; do
+	case "$arg" in
+		--check)       CHECK=1 ;;
+		--no-cache)    NOCACHE=1 ;;
+		--force)       FORCE=1 ;;
+		--keep-backup) KEEP_BAK=1 ;;
+		-*)            log "unknown option: $arg"; exit 1 ;;
+		*)             WANT_VER="${arg#v}" ;;
+	esac
+done
+
 ARCH="$(detect_arch)"
+CUR="$(current_version)"
+
+# --- 查询模式 ---
+if [ "$CHECK" = 1 ]; then
+	usecache=1; [ "$NOCACHE" = 1 ] && usecache=0
+	LATEST="$(online_latest "$usecache" || true)"
+	UP=false
+	[ -n "$LATEST" ] && { [ -z "$CUR" ] || ver_gt "$LATEST" "$CUR"; } && UP=true
+	printf '{"current":"%s","latest":"%s","arch":"%s","upgradable":%s}\n' "$CUR" "$LATEST" "$ARCH" "$UP"
+	exit 0
+fi
+
+# --- 安装模式 ---
 [ -n "$ARCH" ] || { log "unsupported arch ($(uname -m)); abort"; exit 1; }
 
-VER="$(resolve_version "${1:-}")" || { log "cannot resolve tailscale version; abort"; exit 1; }
+# 版本号: 入参 > 在线 stable 最新 > 随包兜底
+VER="$WANT_VER"
+[ -n "$VER" ] || VER="$(online_latest 0 || true)"
+[ -n "$VER" ] || { [ -r "$FALLBACK_VER_FILE" ] && VER="$(sed -n '1p' "$FALLBACK_VER_FILE" | tr -d ' \t\r\n')"; }
+[ -n "$VER" ] || { log "cannot resolve tailscale version; abort"; exit 1; }
+
+if [ "$FORCE" = 0 ] && [ "$CUR" = "$VER" ] && [ -x "$BIN_DIR/tailscaled" ]; then
+	log "tailscale ${VER} already installed, skip (use --force to reinstall)"
+	exit 0
+fi
+
+# 闪存空间预检: 替换期间新旧二进制同时存在, 需再腾出约「现有二进制大小 + 5MB」,
+# 避免写到一半把 overlay 写满影响其它服务
+if [ -e "$BIN_DIR/tailscaled" ] && [ -e "$BIN_DIR/tailscale" ]; then
+	need_kb=$(( ( $(wc -c < "$BIN_DIR/tailscaled") + $(wc -c < "$BIN_DIR/tailscale") ) / 1024 + 5120 ))
+	avail_kb="$(df -k "$BIN_DIR" 2>/dev/null | tail -n1 | awk '{print $(NF-2)}')"
+	case "$avail_kb" in
+		''|*[!0-9]*) ;;
+		*) [ "$avail_kb" -ge "$need_kb" ] || { log "insufficient flash: need ${need_kb}KB free, have ${avail_kb}KB; abort"; exit 1; } ;;
+	esac
+fi
+
 TGZ="tailscale_${VER}_${ARCH}.tgz"
 URL="${BASEURL}/${TGZ}"
+DIR_IN_TGZ="tailscale_${VER}_${ARCH}"
 
-log "fetching tailscale ${VER} for arch ${ARCH}"
+log "fetching tailscale ${VER} for arch ${ARCH} (current: ${CUR:-none})"
 mkdir -p "$TMPD"
-fetch "$URL" "$TMPD/$TGZ" || { log "download failed: $URL"; exit 1; }
+fetch "$URL" "$TMPD/$TGZ" || { log "download failed (network or /tmp full): $URL"; exit 1; }
 
-tar -xzf "$TMPD/$TGZ" -C "$TMPD" || { log "extract failed"; exit 1; }
-SRCDIR="$TMPD/tailscale_${VER}_${ARCH}"
-[ -x "$SRCDIR/tailscaled" ] && [ -x "$SRCDIR/tailscale" ] || { log "binaries not found in tarball"; exit 1; }
+# 官方 sha256 校验(取不到校验文件则放弃安装; 系统无 sha256sum 时告警跳过)
+if command -v sha256sum >/dev/null 2>&1; then
+	WANT_SUM="$(fetch_stdout "${URL}.sha256" | tr -d ' \t\r\n' | cut -c1-64)"
+	[ ${#WANT_SUM} -eq 64 ] || { log "cannot fetch checksum: ${URL}.sha256; abort"; exit 1; }
+	GOT_SUM="$(sha256sum "$TMPD/$TGZ" | cut -d' ' -f1)"
+	[ "$WANT_SUM" = "$GOT_SUM" ] || { log "sha256 mismatch (want $WANT_SUM got $GOT_SUM); abort"; exit 1; }
+	log "sha256 verified"
+else
+	log "warning: sha256sum not available, checksum NOT verified"
+fi
 
-# 原子替换(先写 .new 再 mv), 避免覆盖运行中的二进制出问题
-mkdir -p /usr/sbin
-cp "$SRCDIR/tailscaled" /usr/sbin/tailscaled.new && chmod 0755 /usr/sbin/tailscaled.new && mv /usr/sbin/tailscaled.new /usr/sbin/tailscaled
-cp "$SRCDIR/tailscale"  /usr/sbin/tailscale.new  && chmod 0755 /usr/sbin/tailscale.new  && mv /usr/sbin/tailscale.new  /usr/sbin/tailscale
+# 直接从压缩包流式解出到 /usr/sbin/*.new, 不在 /tmp 落地解压文件(省内存)
+mkdir -p "$BIN_DIR"
+for b in tailscaled tailscale; do
+	tar -xzOf "$TMPD/$TGZ" "$DIR_IN_TGZ/$b" > "$BIN_DIR/$b.new" 2>/dev/null \
+		|| { log "extract $b failed (flash full or bad tarball); abort"; exit 1; }
+	[ -s "$BIN_DIR/$b.new" ] || { log "extracted $b is empty; abort"; exit 1; }
+	chmod 0755 "$BIN_DIR/$b.new"
+done
+rm -f "$TMPD/$TGZ"
 
-log "installed tailscale ${VER} (${ARCH}) -> /usr/sbin/{tailscale,tailscaled}"
+# 新二进制自检: 能跑且版本对得上
+NEWVER="$("$BIN_DIR/tailscale.new" version 2>/dev/null | sed -n '1p' | tr -d ' \t\r\n' || true)"
+[ "$NEWVER" = "$VER" ] || { log "new binary self-test failed (got '${NEWVER}'); abort"; exit 1; }
+
+# 替换: 旧的改名为 .bak(同分区改名不额外占空间), 新的改名就位
+for b in tailscaled tailscale; do
+	[ -e "$BIN_DIR/$b" ] && mv -f "$BIN_DIR/$b" "$BIN_DIR/$b.bak"
+	mv -f "$BIN_DIR/$b.new" "$BIN_DIR/$b"
+done
+[ "$KEEP_BAK" = 1 ] || rm -f "$BIN_DIR/tailscaled.bak" "$BIN_DIR/tailscale.bak"
+
+log "installed tailscale ${VER} (${ARCH}) -> ${BIN_DIR}/{tailscale,tailscaled}"
 exit 0

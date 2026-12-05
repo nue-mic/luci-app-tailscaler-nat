@@ -47,7 +47,9 @@ config settings
 	option advertiseRoutes ''
 	option hostname ''
 	option loginServer ''
-	option authKey ''
+	option authkey ''
+	option autoUpgrade '0'      # 1 = 定时自动升级核心(默认关闭)
+	option autoUpgradeHour '4'  # 每天几点(0-23)的 30 分检查
 ```
 
 命令行直接开关 NAT：
@@ -58,7 +60,22 @@ uci commit tailscaler
 /etc/init.d/tailscaler restart
 ```
 
-手动升级/重拉 tailscale 二进制：`tailscale-fetch`（可带版本号 `tailscale-fetch 1.98.4`）。
+## 升级 tailscale 核心
+
+只升级 `tailscale` / `tailscaled` 二进制，不用重装整个包。LuCI「核心升级」区块可以检查更新、一键升级，并实时显示进度。
+
+升级流程（`tailscale-upgrade`）：查询官方最新稳定版 → 检查闪存剩余空间 → 下载并用官方 `.sha256` 校验 → 新二进制自检 → 替换（旧版本保留为 `.bak`）→ 重启服务 → 最多等 60 秒确认重新上线。原本已连接的节点必须重新连上才算成功，否则**自动回滚**到旧版本。登录状态保存在 `/etc/tailscale/tailscaled.state`，升级后不用重新登录。
+
+**定时自动升级**默认关闭。在页面勾选并选好时间，点「保存并应用」后会写入 crontab，每天检查一次，有新版本才升级。
+
+命令行：
+
+```sh
+tailscale-fetch --check     # 查看当前版本 / 最新版本
+tailscale-upgrade           # 升级 + 重启 + 确认上线, 失败回滚
+tailscale-fetch 1.98.4      # 安装指定版本(只替换二进制, 不重启)
+cat /tmp/tailscaler-upgrade.log
+```
 
 ## 本地构建
 
@@ -78,7 +95,7 @@ go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
 openwrt/
   nfpm.yaml            # 单 all 包打包配置
   build-ipk.sh         # 构建脚本(建前端 + nfpm)
-  files/               # 随包文件: init.d / config / tailscale-fetch / tailscale-upwait / VERSION
+  files/               # 随包文件: init.d / config / tailscale-fetch / tailscale-upgrade / tailscale-upwait / VERSION
   luci/                # LuCI 壳子: controller / view / acl / uci-defaults
   scripts/             # postinst / prerm / postrm
 web/                   # Vue3+Vite 前端源码 (构建出 index.js)

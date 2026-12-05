@@ -45,11 +45,12 @@ if [ "$SKIP_WEB" = 0 ]; then
   ( cd web && pnpm install && pnpm run build )
 fi
 [ -f web/dist/luci-static/tailscaler/index.js ] || { echo "[x] web/dist/luci-static/tailscaler/index.js missing" >&2; exit 1; }
+[ -f web/dist/luci-static/tailscaler/style.css ] || { echo "[x] web/dist/luci-static/tailscaler/style.css missing" >&2; exit 1; }
 
 # 2) 规范化所有随包文本文件为 LF —— 关键!
 #    Windows(CRLF) 的 LuCI 模板/shell 脚本会被解析器拒绝(main.htm 报 unfinished string)。
 echo "[*] normalizing line endings to LF ..."
-{ find openwrt -type f; echo web/dist/luci-static/tailscaler/index.js; } | while read -r f; do
+{ find openwrt -type f; echo web/dist/luci-static/tailscaler/index.js; echo web/dist/luci-static/tailscaler/style.css; } | while read -r f; do
   [ -f "$f" ] && sed -i 's/\r$//' "$f"
 done
 

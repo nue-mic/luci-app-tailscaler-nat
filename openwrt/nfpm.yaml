@@ -56,6 +56,12 @@ contents:
     file_info:
       mode: 0755
 
+  # 一键升级核心: 下载校验 -> 替换 -> 重启 -> 确认重新上线, 失败自动回滚
+  - src: "openwrt/files/usr/sbin/tailscale-upgrade"
+    dst: "/usr/sbin/tailscale-upgrade"
+    file_info:
+      mode: 0755
+
   # 等 tailscaled socket 就绪后再 tailscale up 的小包装器
   - src: "openwrt/files/usr/sbin/tailscale-upwait"
     dst: "/usr/sbin/tailscale-upwait"
@@ -79,6 +85,10 @@ contents:
       mode: 0644
   - src: "web/dist/luci-static/tailscaler/index.js"
     dst: "/www/luci-static/tailscaler/index.js"
+    file_info:
+      mode: 0644
+  - src: "web/dist/luci-static/tailscaler/style.css"
+    dst: "/www/luci-static/tailscaler/style.css"
     file_info:
       mode: 0644
   - src: "openwrt/luci/acl/luci-app-tailscaler.json"

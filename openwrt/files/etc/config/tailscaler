@@ -4,6 +4,9 @@ config settings
 	option advertiseRoutes ''
 	option hostname ''
 	option loginServer ''
-	option authKey ''
+	option authkey ''
 	# 作为 NAT 网关(masquerade): 开启后本机为 LAN 设备转发去 Tailscale 网络的流量做源地址改写
 	option masq '0'
+	# 定时自动升级 tailscale 核心(默认关闭); 每天 autoUpgradeHour 点 30 分检查, 有新版才升级
+	option autoUpgrade '0'
+	option autoUpgradeHour '4'
