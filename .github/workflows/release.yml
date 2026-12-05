@@ -107,7 +107,7 @@ jobs:
               ```sh
               apk add --allow-untrusted ./luci-app-tailscaler_*_all.apk
               ```
-            依赖 `luci-base luci-compat kmod-tun ca-bundle`（官方源均有）。装好后 服务 → Tailscale PRO 配置；NAT 网关还需在上游主路由把 Tailscale 网段静态路由指向本机 LAN 地址。完整性校验见 `checksums.txt`。
+            依赖 `luci-base luci-compat kmod-tun ca-bundle`（官方源均有）。装好后 服务 → Tailscale Net 配置；NAT 网关还需在上游主路由把 Tailscale 网段静态路由指向本机 LAN 地址。完整性校验见 `checksums.txt`。
           files: |
             dist-ipk/*.ipk
             dist-ipk/*.apk
